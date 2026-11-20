@@ -250,7 +250,7 @@
                 await batch.commit();
             }
         }
-        const ENCRYPTED_SINGLE_DOCS = ['transporte', 'incidencias', 'incidencias_historial', 'rma_tracking', 'rma_historial', 'rma_contabilidad', 'rma_cambio_fase', 'user_roles', 'inventario', 'total_rma', 'ucs'];
+        const ENCRYPTED_SINGLE_DOCS = ['transporte', 'incidencias', 'incidencias_historial', 'rma_tracking', 'rma_historial', 'rma_contabilidad', 'rma_cambio_fase', 'user_roles', 'inventario', 'total_rma', 'ucs', 'conteo'];
 
         const cryptoChangeImpl = async (currentPass, newPass, remember, onProgress, ph) => {
             if (!cryptoSupported()) throw new Error('nocrypto');
@@ -890,6 +890,34 @@
         };
 
         window._fbListenInventario = rowsListen('inventario', 'inventario');
+
+        /* ── CONTEO DE INVENTARIO: documento cifrado conteo/entries { rows }
+           Cada fila = un conteo { id, name, created, updated, items:[{ code, qty }] }.
+           Mismo cifrado AES-256-GCM y misma clave que el resto de datos. ── */
+        window._fbListenConteo = rowsListen('conteo', 'conteo');
+        /* Lee-modifica-escribe en una transacción: fn recibe un Map id→conteo y lo modifica in situ */
+        window._fbMutateConteo = async (fn) => {
+            const aad = 'conteo/entries';
+            try {
+                let out = null;
+                await runTransaction(db, async (tx) => {
+                    const ref = doc(db, 'conteo', 'entries');
+                    const snap = await tx.get(ref);
+                    const base = snap.exists() ? (((await decodeDoc(snap.data(), aad)) || {}).rows || []) : [];
+                    const map = new Map();
+                    base.forEach(r => { if (r && r.id) map.set(String(r.id), r); });
+                    fn(map);
+                    const rows = [...map.values()].sort((a, b) => (a.created || 0) - (b.created || 0));
+                    tx.set(ref, await encodeDoc({ rows }, aad));
+                    out = rows;
+                });
+                window._fbLoadOk['conteo'] = true;
+                return out;
+            } catch (e) {
+                console.error('Firebase mutate conteo error:', e);
+                return null;
+            }
+        };
 
         /* ── UCS (preparación de reparaciones): documento cifrado ucs/entries { rows } ──
            Mismo cifrado AES-256-GCM y misma clave que el resto de datos. */
@@ -2086,6 +2114,35 @@
     #inv-table tbody tr:nth-child(even) { background: #f9f9f9; }
     #inv-table tbody tr:hover { background: #f1f1f1; }
     @media (max-width: 700px) { #inv-modal-overlay .inv-grid { grid-template-columns: 1fr; } }
+
+    /* ── CONTEO DE INVENTARIO ── */
+    #inv-modal-overlay .inv-conteo { background: #e67e22; }
+    #conteo-modal-overlay .modal-box { max-width: 820px; }
+    #conteo-modal-overlay .cnt-toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 14px; }
+    #conteo-modal-overlay .cnt-btn { border: none; color: #fff; padding: 9px 16px; border-radius: 5px; cursor: pointer; font-weight: bold; font-size: 0.9rem; font-family: inherit; transition: opacity 0.2s; }
+    #conteo-modal-overlay .cnt-btn:hover { opacity: 0.9; }
+    #conteo-modal-overlay .cnt-add  { background: #2ecc71; }
+    #conteo-modal-overlay .cnt-open { background: #3498db; }
+    #conteo-modal-overlay .cnt-del  { background: #e74c3c; }
+    #conteo-modal-overlay .cnt-back { background: #94a3b8; }
+    #conteo-modal-overlay .cnt-status { font-size: 0.85rem; color: #555; margin-bottom: 10px; }
+    #conteo-modal-overlay .cnt-card { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; background: #f8f9fa; border: 1px solid #e2e8f0; border-left: 4px solid #e67e22; border-radius: 6px; padding: 12px 14px; margin-bottom: 10px; }
+    #conteo-modal-overlay .cnt-card h4 { margin: 0 0 3px 0; color: #2c3e50; }
+    #conteo-modal-overlay .cnt-card small { color: #64748b; }
+    #conteo-modal-overlay .cnt-card .cnt-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+    #conteo-modal-overlay .cnt-empty { text-align: center; color: #94a3b8; padding: 24px 0; }
+    #cnt-scan { width: 100%; box-sizing: border-box; padding: 14px; font-size: 1.15rem; border: 2px solid #e67e22; border-radius: 6px; font-family: monospace; }
+    #cnt-scan:focus { outline: none; border-color: #d35400; box-shadow: 0 0 0 3px rgba(230,126,34,0.2); }
+    #cnt-feedback { min-height: 22px; margin: 8px 0 12px; font-weight: 600; font-size: 0.92rem; color: #27ae60; }
+    #cnt-feedback.warn { color: #b45309; }
+    #cnt-table { width: 100%; border-collapse: collapse; }
+    #cnt-table th { background: #7f8c8d; color: #fff; padding: 9px; border: 1px solid #e0e0e0; text-align: left; }
+    #cnt-table td { padding: 9px; border: 1px solid #e0e0e0; }
+    #cnt-table tbody tr:nth-child(even) { background: #f9f9f9; }
+    #cnt-table tr.cnt-flash td { background: #fff3cd; }
+    #cnt-table .cnt-qty { font-weight: bold; font-size: 1.1rem; text-align: center; width: 90px; }
+    #cnt-table .cnt-code { font-family: monospace; font-size: 1rem; }
+    #cnt-totals { margin-top: 10px; font-weight: 600; color: #2c3e50; }
 </style>
 </head>
 <body class="not-master">
@@ -2850,6 +2907,7 @@
                         <input type="file" id="inv-import-xls" accept=".xlsx, .xls, .csv">
                     </label>
                     <button class="inv-btn inv-print" id="inv-print-btn">🖨️ Imprimir Inventario</button>
+                    <button class="inv-btn inv-conteo" id="inv-conteo-btn">📋 Conteo inventario</button>
                 </div>
                 <div id="inv-sync-status" style="font-size:0.85rem; margin-bottom:10px; color:#555;"></div>
                 <input type="text" id="inv-search" placeholder="🔍 Buscar pieza por número o ubicación...">
@@ -2858,6 +2916,47 @@
                         <thead><tr><th>Org PN</th><th>Ubicación</th><th style="text-align:center; width:120px;">Acciones</th></tr></thead>
                         <tbody id="inv-table-body"></tbody>
                     </table>
+                </div>
+            </div>
+        </div>
+    </div>
+
+
+    <!-- ══════════════════════════════════════════
+         CONTEO DE INVENTARIO (ventana nueva, datos cifrados en conteo/entries)
+    ══════════════════════════════════════════ -->
+    <div id="conteo-modal-overlay" class="modal-overlay">
+        <div class="modal-box">
+            <div class="modal-header">
+                <h2><i class="fas fa-clipboard-list"></i> <span id="cnt-title">Conteo de inventario</span></h2>
+                <button id="cnt-close-btn" class="modal-close-btn" title="Cerrar"><i class="fas fa-times"></i></button>
+            </div>
+            <div class="modal-body">
+                <div id="cnt-status" class="cnt-status"></div>
+
+                <!-- Vista 1: lista de conteos -->
+                <div id="cnt-list-view">
+                    <div class="cnt-toolbar">
+                        <button class="cnt-btn cnt-add" id="cnt-add-btn"><i class="fas fa-plus"></i> Añadir inventario conteo</button>
+                    </div>
+                    <div id="cnt-list"></div>
+                </div>
+
+                <!-- Vista 2: un conteo abierto -->
+                <div id="cnt-detail-view" style="display:none;">
+                    <div class="cnt-toolbar">
+                        <button class="cnt-btn cnt-back" id="cnt-back-btn"><i class="fas fa-arrow-left"></i> Volver</button>
+                        <button class="cnt-btn cnt-del" id="cnt-del-current-btn"><i class="fas fa-trash"></i> Borrar inventario conteo</button>
+                    </div>
+                    <input type="text" id="cnt-scan" placeholder="Pica el código con el lector o escríbelo y pulsa Enter…" autocomplete="off" autocapitalize="off" spellcheck="false">
+                    <div id="cnt-feedback"></div>
+                    <div style="overflow-x:auto;">
+                        <table id="cnt-table">
+                            <thead><tr><th style="width:50px;">#</th><th>Código</th><th style="text-align:center;">Contador</th><th style="text-align:center; width:90px;">Acciones</th></tr></thead>
+                            <tbody id="cnt-table-body"></tbody>
+                        </table>
+                    </div>
+                    <div id="cnt-totals"></div>
                 </div>
             </div>
         </div>
@@ -9112,6 +9211,212 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!b) return;
         if (b.dataset.act === 'edit') edit(b.dataset.key);
         else if (b.dataset.act === 'del') del(b.dataset.key);
+    });
+</script>
+<!-- ══════════════════════════════════════════
+     CONTEO DE INVENTARIO: varios conteos, cada uno con líneas código + contador.
+     Se guardan SOLO en la base de PortatilSat (conteo/entries), cifrados con AES-256-GCM
+     (la misma clave que el resto de datos). "Borrar inventario conteo" elimina el conteo.
+══════════════════════════════════════════ -->
+<script type="module">
+    const $ = (id) => document.getElementById(id);
+    const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
+    const ovl = $('conteo-modal-overlay');
+    const isOpen = () => ovl.classList.contains('show');
+
+    const DUP_WINDOW_MS   = 2000;  // mismo código dentro de este intervalo = lectura duplicada, se ignora
+    const SCANNER_GAP_MS  = 50;    // entre teclas más rápido que esto = lector (no humano)
+    const SCANNER_IDLE_MS = 150;   // un lector se da por terminado tras este silencio (sin Enter)
+    const SCANNER_MIN_LEN = 3;
+
+    let data = {};          // id -> conteo
+    let currentId = null;
+    let unsub = null;
+    let lastScan = { code: '', t: 0 };
+    let queue = Promise.resolve();
+    let flashCode = null;
+
+    const cryptoOk = () => !!(window._fbCryptoReady && window._fbCryptoReady() && window._fbListenConteo && window._fbMutateConteo);
+    const setStatus = (msg, color) => { const el = $('cnt-status'); el.textContent = msg; el.style.color = color || '#555'; };
+    const fmtDate = (t) => t ? new Date(t).toLocaleString('es-ES') : '';
+    const totals = (c) => { const it = (c && c.items) || []; return { lines: it.length, units: it.reduce((a, i) => a + (i.qty || 0), 0) }; };
+
+    function beep(ok) {
+        try {
+            const A = window.AudioContext || window.webkitAudioContext; if (!A) return;
+            beep.ctx = beep.ctx || new A();
+            const o = beep.ctx.createOscillator(), g = beep.ctx.createGain();
+            o.frequency.value = ok ? 880 : 300; g.gain.value = 0.05;
+            o.connect(g); g.connect(beep.ctx.destination); o.start(); o.stop(beep.ctx.currentTime + (ok ? 0.08 : 0.18));
+        } catch (e) {}
+    }
+    function feedback(msg, warn) { const el = $('cnt-feedback'); el.textContent = msg; el.classList.toggle('warn', !!warn); }
+
+    function subscribe() {
+        if (!cryptoOk()) { setStatus('🔒 Cifrado bloqueado: no se puede cargar el conteo.', '#b45309'); return false; }
+        if (!unsub) {
+            unsub = window._fbListenConteo(applyRows, () => {
+                setStatus('⚠️ No se pudo cargar el conteo cifrado (revisa las reglas de Firestore de PortatilSat para la colección "conteo").', '#c0392b');
+                const u = unsub; unsub = null; try { if (u) u(); } catch (e) {}
+            });
+        }
+        return true;
+    }
+    function applyRows(rows) {
+        data = {};
+        (rows || []).forEach(r => { if (r && r.id) data[r.id] = r; });
+        if (currentId && !data[currentId]) currentId = null;   // lo han borrado desde otro equipo
+        setStatus(`🔒 Conteo cifrado en PortatilSat (${Object.keys(data).length} conteos).`, '#27ae60');
+        if (isOpen()) render();
+    }
+
+    /* Lectura + cambio + escritura en UNA transacción: no se pisan cambios de otros usuarios */
+    async function mutate(fn) {
+        if (!cryptoOk()) { alert('El cifrado está bloqueado: no se puede guardar el conteo.'); return false; }
+        const rows = await window._fbMutateConteo(fn);
+        if (!rows) { alert('No se pudo guardar el conteo cifrado. Revisa la conexión y las reglas de Firestore. Es posible que la última lectura no se haya guardado.'); return false; }
+        applyRows(rows);
+        return true;
+    }
+    /* Las operaciones se encolan para que las lecturas rápidas no compitan entre sí */
+    const enqueue = (fn) => (queue = queue.then(fn, fn));
+
+    /* ── Render ── */
+    function render() {
+        const detail = !!(currentId && data[currentId]);
+        $('cnt-list-view').style.display = detail ? 'none' : '';
+        $('cnt-detail-view').style.display = detail ? '' : 'none';
+        $('cnt-title').textContent = detail ? data[currentId].name : 'Conteo de inventario';
+        detail ? renderDetail() : renderList();
+    }
+    function renderList() {
+        const list = Object.values(data).sort((a, b) => (a.created || 0) - (b.created || 0));
+        $('cnt-list').innerHTML = list.length ? list.map(c => {
+            const t = totals(c);
+            return `<div class="cnt-card">
+                <div><h4>${esc(c.name)}</h4><small>${esc(fmtDate(c.created))} · ${t.lines} códigos · ${t.units} unidades</small></div>
+                <div class="cnt-actions">
+                    <button class="cnt-btn cnt-open" data-act="open" data-id="${esc(c.id)}"><i class="fas fa-barcode"></i> Abrir</button>
+                    <button class="cnt-btn cnt-del" data-act="del" data-id="${esc(c.id)}"><i class="fas fa-trash"></i> Borrar inventario conteo</button>
+                </div></div>`;
+        }).join('') : '<div class="cnt-empty">No hay ningún conteo. Pulsa «Añadir inventario conteo» para crear uno.</div>';
+    }
+    function renderDetail() {
+        const c = data[currentId], items = c.items || [];
+        $('cnt-table-body').innerHTML = items.length ? items.map((i, n) =>
+            `<tr class="${i.code === flashCode ? 'cnt-flash' : ''}">
+                <td>${n + 1}</td><td class="cnt-code">${esc(i.code)}</td><td class="cnt-qty">${i.qty}</td>
+                <td style="text-align:center;"><button class="cnt-btn cnt-del" style="padding:5px 10px;" data-act="line" data-code="${esc(i.code)}" title="Eliminar línea"><i class="fas fa-trash"></i></button></td>
+            </tr>`).join('')
+            : '<tr><td colspan="4" class="cnt-empty">Aún no hay códigos leídos.</td></tr>';
+        const t = totals(c);
+        $('cnt-totals').textContent = `${t.lines} códigos distintos · ${t.units} unidades en total`;
+        const wrap = $('cnt-detail-view').parentElement;
+        wrap.scrollTop = wrap.scrollHeight;
+        flashCode = null;
+    }
+
+    /* ── Crear / abrir / borrar conteos ── */
+    async function addConteo() {
+        const def = 'Conteo ' + new Date().toLocaleString('es-ES');
+        const name = prompt('Nombre del nuevo inventario conteo:', def);
+        if (name === null) return;
+        const id = 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+        const now = Date.now();
+        if (await mutate(m => m.set(id, { id, name: name.trim() || def, created: now, updated: now, items: [] }))) openConteo(id);
+    }
+    function openConteo(id) {
+        currentId = id; lastScan = { code: '', t: 0 };
+        render(); feedback('');
+        setTimeout(() => $('cnt-scan').focus(), 0);
+    }
+    async function delConteo(id) {
+        const c = data[id]; if (!c) return;
+        if (!confirm(`¿Borrar el inventario conteo «${c.name}»?\n\nSe eliminarán todas sus líneas y no se puede deshacer.`)) return;
+        if (await mutate(m => m.delete(id))) { if (currentId === id) currentId = null; render(); }
+    }
+
+    /* ── Lectura de códigos ── */
+    function registerCode(raw) {
+        const code = String(raw || '').trim().toUpperCase();
+        if (!code || !currentId) return;
+        const now = Date.now();
+        if (code === lastScan.code && now - lastScan.t < DUP_WINDOW_MS) {
+            beep(false); feedback(`⏱ ${code}: lectura duplicada ignorada (menos de ${DUP_WINDOW_MS / 1000} s)`, true); return;
+        }
+        lastScan = { code, t: now };
+        const id = currentId;
+
+        /* Vista inmediata (optimista); la transacción confirma o corrige después */
+        const c = data[id];
+        if (c) {
+            c.items = c.items || [];
+            const it = c.items.find(i => i.code === code);
+            if (it) it.qty++; else c.items.push({ code, qty: 1 });
+            flashCode = code; render();
+            beep(true); feedback(`✔ ${code} → ${c.items.find(i => i.code === code).qty}`);
+        }
+        enqueue(() => mutate(m => {
+            const cc = m.get(id); if (!cc) return;
+            cc.items = cc.items || [];
+            const it = cc.items.find(i => i.code === code);
+            if (it) it.qty = (it.qty || 0) + 1; else cc.items.push({ code, qty: 1 });
+            cc.updated = Date.now();
+        }));
+    }
+    function delLine(code) {
+        const c = data[currentId]; if (!c) return;
+        const it = (c.items || []).find(i => i.code === code);
+        if (!it) return;
+        if (it.qty > 1 && !confirm(`¿Eliminar la línea ${code} (contador ${it.qty})?`)) return;
+        const id = currentId;
+        if (lastScan.code === code) lastScan = { code: '', t: 0 };
+        enqueue(() => mutate(m => { const cc = m.get(id); if (cc) { cc.items = (cc.items || []).filter(i => i.code !== code); cc.updated = Date.now(); } }));
+        $('cnt-scan').focus();
+    }
+
+    /* Detección de lector: teclas muy rápidas = lector → se registra solo, sin Enter.
+       Escrito a mano (teclas lentas) → solo se registra con Enter. */
+    const scan = $('cnt-scan');
+    let prevLen = 0, lastKeyT = 0, fast = false, idleTimer = null;
+    const commit = () => { clearTimeout(idleTimer); const v = scan.value; scan.value = ''; prevLen = 0; fast = false; registerCode(v); };
+    scan.addEventListener('input', () => {
+        const now = Date.now(), len = scan.value.length;
+        if (len === 0) { prevLen = 0; fast = false; clearTimeout(idleTimer); return; }
+        if (prevLen === 0) fast = true;                           // primer carácter (o pegado de golpe)
+        else if (now - lastKeyT > SCANNER_GAP_MS) fast = false;   // pausa humana
+        lastKeyT = now; prevLen = len;
+        clearTimeout(idleTimer);
+        if (fast && len >= SCANNER_MIN_LEN) idleTimer = setTimeout(commit, SCANNER_IDLE_MS);
+    });
+    scan.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); commit(); }
+    });
+
+    /* ── Apertura / cierre ── */
+    function open() { subscribe(); currentId = null; ovl.classList.add('show'); render(); }
+    function close() { ovl.classList.remove('show'); currentId = null; }
+
+    $('inv-conteo-btn').addEventListener('click', open);
+    $('cnt-close-btn').addEventListener('click', close);
+    ovl.addEventListener('click', (e) => { if (e.target === ovl) close(); });
+    /* En fase de captura para que Escape cierre solo esta ventana y no también el Maestro de Inventario */
+    window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && isOpen()) { e.stopPropagation(); close(); } }, true);
+
+    $('cnt-add-btn').addEventListener('click', addConteo);
+    $('cnt-back-btn').addEventListener('click', () => { currentId = null; render(); });
+    $('cnt-del-current-btn').addEventListener('click', () => delConteo(currentId));
+    $('cnt-list').addEventListener('click', (e) => {
+        const b = e.target.closest('button[data-act]'); if (!b) return;
+        if (b.dataset.act === 'open') openConteo(b.dataset.id);
+        else if (b.dataset.act === 'del') delConteo(b.dataset.id);
+    });
+    $('cnt-table-body').addEventListener('click', (e) => {
+        const b = e.target.closest('button[data-act="line"]'); if (b) delLine(b.dataset.code);
+    });
+    /* El cursor vuelve al campo de lectura al pulsar en zonas vacías del conteo abierto */
+    $('cnt-detail-view').addEventListener('click', (e) => {
+        if (!e.target.closest('button, input') && !window.getSelection().toString()) scan.focus();
     });
 </script>
 <!-- ══════════════════════════════════════════
