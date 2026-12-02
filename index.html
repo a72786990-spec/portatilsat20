@@ -6634,16 +6634,19 @@ document.addEventListener('DOMContentLoaded', () => {
     /* Agrupa el historial completo por RMA y calcula tramos (transiciones) y totales por RMA */
     function computeRmaStatsData() {
         const groups = {};
-        rmaHistorial.forEach(h => {
+        rmaHistorial.forEach((h, i) => {
             if (h.evento) return;
             const rma = h.rma || 'N/A';
             if (!groups[rma]) groups[rma] = [];
-            groups[rma].push(h);
+            groups[rma].push({ h, i });
         });
-        Object.values(groups).forEach(arr => arr.sort((a, b) => {
-            const da = parseFechaHora(a.fecha), db = parseFechaHora(b.fecha);
-            return (da && db) ? (da - db) : 0;
-        }));
+        /* Orden real de los movimientos (ts = momento en que ocurrieron). La fecha mostrada
+           ("fecha") puede haberse modificado a mano en Contabilidad, así que no se usa para
+           ordenar: así un RMA con fecha de finalización anterior sigue contando como Finalizado. */
+        Object.keys(groups).forEach(k => {
+            groups[k].sort((a, b) => (rmaHistTs(a.h) - rmaHistTs(b.h)) || (a.i - b.i));
+            groups[k] = groups[k].map(x => x.h);
+        });
 
         const allPairs = [];   // { rma, fase, tecnico, start, end, durationMs }
         const rmaTotals = [];  // { rma, start, end, durationMs, completed, technicians:Set, ultimaFase }
@@ -6655,12 +6658,12 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (i < moves.length - 1) {
                     const start = parseFechaHora(moves[i].fecha);
                     const end   = parseFechaHora(moves[i + 1].fecha);
-                    if (start && end && end >= start) {
+                    if (start && end && (end >= start || moves[i + 1].fase === 'Finalizado')) {
                         /* Tiempo = solo lo que ha avanzado el cronómetro en ese tramo (sin pausas ni
                            esperas). Movimientos antiguos sin dato de cronómetro: se usa la diferencia de fechas. */
                         const c0 = moves[i].cronoMs, c1 = moves[i + 1].cronoMs;
                         const durationMs = (typeof c0 === 'number' && typeof c1 === 'number')
-                            ? Math.max(0, c1 - c0) : (end - start);
+                            ? Math.max(0, c1 - c0) : Math.max(0, end - start);
                         allPairs.push({
                             rma, fase: moves[i].fase, tecnico: moves[i].usuario || 'Desconocido',
                             start, end, durationMs
@@ -7591,20 +7594,20 @@ document.addEventListener('DOMContentLoaded', () => {
             const moves = rmaHistMovesOf(rma);
             if (!moves.length) { rmaBenefEditError.textContent = 'Este RMA ya no existe en el historial'; return; }
             let fin = moves.filter(h => h.fase === 'Finalizado').pop();
-            const prev = moves.filter(h => h !== fin && parseFechaHora(h.fecha));
-            const lastPrevDate = prev.length ? Math.max(...prev.map(h => parseFechaHora(h.fecha).getTime())) : null;
-            if (lastPrevDate !== null && nuevaFecha.getTime() < lastPrevDate) {
-                rmaBenefEditError.textContent = 'La fecha no puede ser anterior al último movimiento del RMA';
-                return;
-            }
+            /* Se admite cualquier fecha (también anterior a los movimientos previos del RMA). */
+            const prevTs = moves.filter(h => h !== fin).map(h => rmaHistTs(h));
+            const maxPrevTs = prevTs.length ? Math.max(...prevTs) : 0;
             const fechaStr = `${pad2(nuevaFecha.getDate())}/${pad2(nuevaFecha.getMonth() + 1)}/${nuevaFecha.getFullYear()} ${pad2(nuevaFecha.getHours())}:${pad2(nuevaFecha.getMinutes())}`;
             if (!fin) {
                 /* RMA antiguo que terminó en Final Test sin movimiento "Finalizado": se crea uno */
                 const last = moves[moves.length - 1];
-                fin = { id: genId('rmahist'), rma: last.rma, fase: 'Finalizado', usuario: currentUserEmail || 'desconocido', fecha: fechaStr };
+                fin = { id: genId('rmahist'), rma: last.rma, fase: 'Finalizado', usuario: currentUserEmail || 'desconocido', fecha: fechaStr, ts: maxPrevTs + 1 };
                 if (typeof last.cronoMs === 'number') fin.cronoMs = last.cronoMs;
                 rmaHistorial.push(fin);
             }
+            /* ts = orden real del movimiento: se fija ANTES de cambiar la fecha (si no lo tenía)
+               para que Finalizado siga siendo siempre el último movimiento del RMA. */
+            if (typeof fin.ts !== 'number') fin.ts = Math.max(rmaHistTs(fin), maxPrevTs + 1);
             fin.fecha = fechaStr;
             if (garantia === 'G' || garantia === 'F') fin.garantia = garantia; else delete fin.garantia;
             if (precio !== null) fin.precio = precio; else delete fin.precio;
