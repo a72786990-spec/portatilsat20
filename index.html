@@ -9781,9 +9781,10 @@ document.addEventListener('DOMContentLoaded', () => {
     const itemsOf = (n) => (data[boxId(n)] && data[boxId(n)].items) || [];
     const newId = () => 'kp' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
     /* Usuario de la aplicación principal (sesión de Firebase) */
+    const stripDomain = (e) => String(e || '').trim().replace(/@megasur\.es$/i, '');   // «ana@megasur.es» → «ana»
     const sessionUser = () => {
-        try { const u = window._fbAuth && window._fbAuth.currentUser; if (u && u.email) return u.email; } catch (e) {}
-        try { if (typeof currentUserEmail === 'string' && currentUserEmail) return currentUserEmail; } catch (e) {}
+        try { const u = window._fbAuth && window._fbAuth.currentUser; if (u && u.email) return stripDomain(u.email); } catch (e) {}
+        try { if (typeof currentUserEmail === 'string' && currentUserEmail) return stripDomain(currentUserEmail); } catch (e) {}
         return '';
     };
     const enqueue = (fn) => (queue = queue.then(fn, fn));
