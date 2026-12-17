@@ -250,7 +250,7 @@
                 await batch.commit();
             }
         }
-        const ENCRYPTED_SINGLE_DOCS = ['transporte', 'incidencias', 'incidencias_historial', 'rma_tracking', 'rma_historial', 'rma_contabilidad', 'rma_cambio_fase', 'user_roles', 'inventario', 'total_rma', 'ucs', 'conteo'];
+        const ENCRYPTED_SINGLE_DOCS = ['transporte', 'incidencias', 'incidencias_historial', 'rma_tracking', 'rma_historial', 'rma_contabilidad', 'rma_cambio_fase', 'user_roles', 'inventario', 'total_rma', 'ucs', 'conteo', 'kp_cajas'];
 
         const cryptoChangeImpl = async (currentPass, newPass, remember, onProgress, ph) => {
             if (!cryptoSupported()) throw new Error('nocrypto');
@@ -915,6 +915,34 @@
                 return out;
             } catch (e) {
                 console.error('Firebase mutate conteo error:', e);
+                return null;
+            }
+        };
+
+        /* ── KP PROCESS: documento cifrado kp_cajas/entries { rows }
+           Cada fila = una caja { id:'caja-N', n:N, created, updated, items:[{ id, rma, pn, user, ts }] }.
+           Mismo cifrado AES-256-GCM y misma clave que el resto de datos. ── */
+        window._fbListenKpCajas = rowsListen('kp_cajas', 'kp_cajas');
+        /* Lee-modifica-escribe en una transacción: fn recibe un Map id→caja y lo modifica in situ */
+        window._fbMutateKpCajas = async (fn) => {
+            const aad = 'kp_cajas/entries';
+            try {
+                let out = null;
+                await runTransaction(db, async (tx) => {
+                    const ref = doc(db, 'kp_cajas', 'entries');
+                    const snap = await tx.get(ref);
+                    const base = snap.exists() ? (((await decodeDoc(snap.data(), aad)) || {}).rows || []) : [];
+                    const map = new Map();
+                    base.forEach(r => { if (r && r.id) map.set(String(r.id), r); });
+                    fn(map);
+                    const rows = [...map.values()].sort((a, b) => (a.n || 0) - (b.n || 0));
+                    tx.set(ref, await encodeDoc({ rows }, aad));
+                    out = rows;
+                });
+                window._fbLoadOk['kp_cajas'] = true;
+                return out;
+            } catch (e) {
+                console.error('Firebase mutate kp_cajas error:', e);
                 return null;
             }
         };
@@ -2162,6 +2190,52 @@
     #cnt-table .cnt-qty-input:focus { outline: none; border-color: #e67e22; box-shadow: 0 0 0 2px rgba(230,126,34,0.2); }
     #cnt-table .cnt-loc { color: #475569; }
     #cnt-table .cnt-loc.none { color: #94a3b8; font-style: italic; }
+
+    /* ── KP PROCESS (etiquetas RMA ASUS + cajas) ── */
+    #inv-modal-overlay .inv-kp { background: #0b5cab; }
+    #kp-modal-overlay .modal-box { max-width: 900px; }
+    #kp-pick-overlay { z-index: 2200; align-items: center; }
+    #kp-pick-overlay .modal-box { max-width: 460px; }
+    #kp-modal-overlay .kp-status { font-size: 0.85rem; color: #555; margin-bottom: 10px; }
+    #kp-modal-overlay .kp-panel { background: #f8f9fa; border: 1px solid #e2e8f0; border-left: 4px solid #0b5cab; border-radius: 6px; padding: 15px; margin-bottom: 16px; }
+    #kp-modal-overlay .kp-panel h4 { margin: 0 0 4px 0; color: #0b5cab; }
+    #kp-modal-overlay .kp-panel p.kp-sub { margin: 0 0 8px 0; color: #64748b; font-size: 0.88rem; }
+    #kp-modal-overlay .kp-panel label { display: block; font-weight: 600; font-size: 0.88rem; margin: 12px 0 5px; color: #2c3e50; }
+    #kp-modal-overlay .kp-panel input { width: 100%; box-sizing: border-box; padding: 11px; font-size: 1.02rem; border: 1px solid #cbd5e1; border-radius: 5px; font-family: Consolas, monospace; background: #fff; }
+    #kp-modal-overlay .kp-panel input:focus { outline: 3px solid #0b5cab55; border-color: #0b5cab; }
+    #kp-modal-overlay .kp-panel input[readonly] { background: #eef1f4; color: #475569; cursor: not-allowed; }
+    #kp-modal-overlay .kp-btn { border: none; color: #fff; padding: 9px 16px; border-radius: 5px; cursor: pointer; font-weight: bold; font-size: 0.9rem; font-family: inherit; transition: opacity 0.2s; margin: 2px 2px 2px 0; }
+    #kp-modal-overlay .kp-btn:hover, #kp-pick-overlay .kp-btn:hover { opacity: 0.9; }
+    #kp-modal-overlay .kp-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    #kp-modal-overlay .kp-go { background: #0b5cab; width: 100%; padding: 13px; font-size: 1rem; margin-top: 18px; }
+    #kp-modal-overlay .kp-open { background: #3498db; }
+    #kp-modal-overlay .kp-back { background: #94a3b8; }
+    #kp-modal-overlay .kp-print { background: #2c3e50; }
+    #kp-modal-overlay .kp-edit { background: #f39c12; padding: 6px 10px; }
+    #kp-modal-overlay .kp-del { background: #e74c3c; padding: 6px 10px; }
+    #kp-modal-overlay .kp-ok { background: #2ecc71; padding: 6px 10px; }
+    #kp-modal-overlay .kp-cancel { background: #94a3b8; padding: 6px 10px; }
+    #kp-modal-overlay .kp-msg { min-height: 1.2em; margin-top: 10px; font-size: 0.88rem; color: #b3261e; }
+    #kp-modal-overlay .kp-msg.ok { color: #1e8e4e; }
+    #kp-modal-overlay .kp-box-title { margin: 6px 0 10px; color: #2c3e50; }
+    #kp-modal-overlay .kp-card { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; background: #f8f9fa; border: 1px solid #e2e8f0; border-left: 4px solid #0b5cab; border-radius: 6px; padding: 12px 14px; margin-bottom: 10px; }
+    #kp-modal-overlay .kp-card h4 { margin: 0 0 3px 0; color: #2c3e50; }
+    #kp-modal-overlay .kp-card small { color: #64748b; }
+    #kp-modal-overlay .kp-kpi { display: inline-block; min-width: 150px; background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 8px; padding: 8px 14px; text-align: center; margin-bottom: 14px; }
+    #kp-modal-overlay .kp-kpi span { display: block; font-size: 1.8rem; font-weight: 800; color: #0b5cab; line-height: 1.1; }
+    #kp-modal-overlay .kp-kpi small { color: #475569; font-weight: 600; }
+    #kp-modal-overlay .kp-empty { text-align: center; color: #94a3b8; padding: 22px 0; }
+    #kp-table { width: 100%; border-collapse: collapse; }
+    #kp-table th { background: #34495e; color: #fff; padding: 10px; border: 1px solid #e0e0e0; text-align: left; }
+    #kp-table td { padding: 8px 10px; border: 1px solid #e0e0e0; vertical-align: middle; }
+    #kp-table tbody tr:nth-child(even) { background: #f9f9f9; }
+    #kp-table td input { width: 100%; box-sizing: border-box; padding: 6px; border: 1px solid #94a3b8; border-radius: 4px; font-family: Consolas, monospace; }
+    #kp-pick-overlay .kp-pick-info { background: #f1f5f9; border-radius: 6px; padding: 10px 12px; margin-bottom: 14px; font-family: Consolas, monospace; font-size: 0.92rem; line-height: 1.5; word-break: break-all; }
+    #kp-pick-overlay .kp-pick-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; }
+    #kp-pick-overlay .kp-btn { border: none; color: #fff; border-radius: 6px; cursor: pointer; font-weight: bold; font-family: inherit; background: #0b5cab; padding: 14px 4px; font-size: 1.05rem; line-height: 1.2; }
+    #kp-pick-overlay .kp-btn small { display: block; font-weight: 600; font-size: 0.7rem; opacity: 0.85; margin-top: 2px; }
+    #kp-pick-overlay .kp-pick-cancel { background: #94a3b8; width: 100%; margin-top: 12px; padding: 10px; font-size: 0.9rem; }
+    @media (max-width: 600px) { #kp-pick-overlay .kp-pick-grid { grid-template-columns: repeat(3, 1fr); } }
 </style>
 </head>
 <body class="not-master">
@@ -2927,6 +3001,7 @@
                     </label>
                     <button class="inv-btn inv-print" id="inv-print-btn">🖨️ Imprimir Inventario</button>
                     <button class="inv-btn inv-conteo" id="inv-conteo-btn">📋 Conteo inventario</button>
+                    <button class="inv-btn inv-kp" id="inv-kp-btn">🏷️ KP Process</button>
                 </div>
                 <div id="inv-sync-status" style="font-size:0.85rem; margin-bottom:10px; color:#555;"></div>
                 <input type="text" id="inv-search" placeholder="🔍 Buscar pieza por número o ubicación...">
@@ -2991,6 +3066,71 @@
                         </table>
                     </div>
                 </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- ══════════════════════════════════════════
+         KP PROCESS: etiqueta RMA ASUS + cajas 1-5 (datos cifrados en kp_cajas/entries)
+    ══════════════════════════════════════════ -->
+    <div id="kp-modal-overlay" class="modal-overlay">
+        <div class="modal-box">
+            <div class="modal-header">
+                <h2><i class="fas fa-tags"></i> <span id="kp-title">KP Process</span></h2>
+                <button id="kp-close-btn" class="modal-close-btn" title="Cerrar"><i class="fas fa-times"></i></button>
+            </div>
+            <div class="modal-body">
+                <div id="kp-status" class="kp-status"></div>
+
+                <!-- Vista 1: formulario de etiqueta + lista de cajas -->
+                <div id="kp-main-view">
+                    <div class="kp-panel">
+                        <h4>Etiqueta RMA ASUS</h4>
+                        <p class="kp-sub">Rellena los datos y pulsa para imprimir. Antes de imprimir elegirás la caja (1 a 5) donde se guardará.</p>
+                        <label for="kp-rma">RMA ASUS</label>
+                        <input id="kp-rma" type="text" autocomplete="off" autocapitalize="off" spellcheck="false">
+                        <label for="kp-pn">P/N</label>
+                        <input id="kp-pn" type="text" autocomplete="off" autocapitalize="off" spellcheck="false">
+                        <label for="kp-user">Usuario (sesión actual)</label>
+                        <input id="kp-user" type="text" readonly tabindex="-1">
+                        <button id="kp-go-btn" class="kp-btn kp-go" type="button"><i class="fas fa-print"></i> Imprimir etiqueta</button>
+                        <div id="kp-msg" class="kp-msg" role="status"></div>
+                    </div>
+                    <h3 class="kp-box-title"><i class="fas fa-box"></i> Cajas</h3>
+                    <div id="kp-boxes"></div>
+                </div>
+
+                <!-- Vista 2: una caja abierta -->
+                <div id="kp-detail-view" style="display:none;">
+                    <div class="cnt-toolbar" style="display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin-bottom:14px;">
+                        <button class="kp-btn kp-back" id="kp-back-btn"><i class="fas fa-arrow-left"></i> Volver</button>
+                        <button class="kp-btn kp-print" id="kp-print-list-btn"><i class="fas fa-print"></i> Imprimir listado</button>
+                    </div>
+                    <h3 class="kp-box-title" id="kp-detail-title"></h3>
+                    <div class="kp-kpi"><span id="kp-detail-total">0</span><small>Piezas en esta caja</small></div>
+                    <div style="overflow-x:auto;">
+                        <table id="kp-table">
+                            <thead><tr><th style="width:50px;">#</th><th>RMA ASUS</th><th>P/N</th><th>Usuario</th><th>Fecha</th><th style="text-align:center; width:150px;">Acciones</th></tr></thead>
+                            <tbody id="kp-table-body"></tbody>
+                        </table>
+                    </div>
+                    <div id="kp-detail-empty" class="kp-empty" style="display:none;">Esta caja está vacía.</div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Selector de caja (se muestra al pulsar «Imprimir etiqueta») -->
+    <div id="kp-pick-overlay" class="modal-overlay">
+        <div class="modal-box">
+            <div class="modal-header">
+                <h2><i class="fas fa-box"></i> ¿En qué caja se añade?</h2>
+                <button id="kp-pick-close-btn" class="modal-close-btn" title="Cancelar"><i class="fas fa-times"></i></button>
+            </div>
+            <div class="modal-body">
+                <div class="kp-pick-info" id="kp-pick-info"></div>
+                <div class="kp-pick-grid" id="kp-pick-grid"></div>
+                <button class="kp-btn kp-pick-cancel" id="kp-pick-cancel-btn" type="button">Cancelar</button>
             </div>
         </div>
     </div>
@@ -9610,6 +9750,240 @@ document.addEventListener('DOMContentLoaded', () => {
     /* El cursor vuelve al campo de lectura al pulsar en zonas vacías del conteo abierto */
     $('cnt-detail-view').addEventListener('click', (e) => {
         if (!e.target.closest('button, input') && !window.getSelection().toString()) scan.focus();
+    });
+</script>
+<!-- ══════════════════════════════════════════
+     KP PROCESS: etiqueta RMA ASUS + cajas 1-5. Datos cifrados en kp_cajas/entries.
+     Usuario = el de la sesión de la aplicación principal.
+══════════════════════════════════════════ -->
+<script type="module">
+    const $ = (id) => document.getElementById(id);
+    const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
+    const ovl = $('kp-modal-overlay');
+    const pickOvl = $('kp-pick-overlay');
+    const isOpen = () => ovl.classList.contains('show');
+    const isPickOpen = () => pickOvl.classList.contains('show');
+    const BOXES = [1, 2, 3, 4, 5];
+
+    let data = {};            // 'caja-N' -> caja
+    let currentBox = null;    // número de la caja abierta
+    let editId = null;        // línea en edición
+    let pending = null;       // { rma, pn, user } esperando elegir caja
+    let unsub = null;
+    let queue = Promise.resolve();
+    let busy = false;
+
+    const cryptoOk = () => !!(window._fbCryptoReady && window._fbCryptoReady() && window._fbListenKpCajas && window._fbMutateKpCajas);
+    const setStatus = (msg, color) => { const el = $('kp-status'); el.textContent = msg; el.style.color = color || '#555'; };
+    const setMsg = (msg, ok) => { const el = $('kp-msg'); el.textContent = msg || ''; el.classList.toggle('ok', !!ok); };
+    const fmtDate = (t) => t ? new Date(t).toLocaleString('es-ES') : '';
+    const boxId = (n) => 'caja-' + n;
+    const itemsOf = (n) => (data[boxId(n)] && data[boxId(n)].items) || [];
+    const newId = () => 'kp' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+    /* Usuario de la aplicación principal (sesión de Firebase) */
+    const sessionUser = () => {
+        try { const u = window._fbAuth && window._fbAuth.currentUser; if (u && u.email) return u.email; } catch (e) {}
+        try { if (typeof currentUserEmail === 'string' && currentUserEmail) return currentUserEmail; } catch (e) {}
+        return '';
+    };
+    const enqueue = (fn) => (queue = queue.then(fn, fn));
+
+    function subscribe() {
+        if (!cryptoOk()) { setStatus('🔒 Cifrado bloqueado: no se pueden cargar las cajas.', '#b45309'); return false; }
+        if (!unsub) {
+            unsub = window._fbListenKpCajas(applyRows, () => {
+                setStatus('⚠️ No se pudieron cargar las cajas cifradas (revisa las reglas de Firestore de PortatilSat para la colección "kp_cajas").', '#c0392b');
+                const u = unsub; unsub = null; try { if (u) u(); } catch (e) {}
+            });
+        }
+        return true;
+    }
+    function applyRows(rows) {
+        data = {};
+        (rows || []).forEach(r => { if (r && r.id) data[r.id] = r; });
+        const total = BOXES.reduce((a, n) => a + itemsOf(n).length, 0);
+        setStatus(`🔒 Cajas cifradas en PortatilSat (${total} piezas en total).`, '#27ae60');
+        if (editId && currentBox && !itemsOf(currentBox).some(i => i.id === editId)) editId = null;   // borrada desde otro equipo
+        if (isOpen()) render();
+    }
+
+    /* Lectura + cambio + escritura en UNA transacción: no se pisan cambios de otros usuarios */
+    async function mutate(fn) {
+        if (!cryptoOk()) { alert('El cifrado está bloqueado: no se pueden guardar los cambios.'); return false; }
+        const rows = await window._fbMutateKpCajas(fn);
+        if (!rows) { alert('No se pudo guardar en las cajas cifradas. Revisa la conexión y las reglas de Firestore. Es posible que el último cambio no se haya guardado.'); return false; }
+        applyRows(rows);
+        return true;
+    }
+
+    /* ── Render ── */
+    function render() {
+        $('kp-user').value = sessionUser();
+        const detail = currentBox !== null;
+        $('kp-main-view').style.display = detail ? 'none' : '';
+        $('kp-detail-view').style.display = detail ? '' : 'none';
+        $('kp-title').textContent = detail ? 'KP Process · Caja ' + currentBox : 'KP Process';
+        if (detail) renderDetail(); else renderBoxes();
+    }
+    function renderBoxes() {
+        $('kp-boxes').innerHTML = BOXES.map(n => {
+            const it = itemsOf(n);
+            const last = it.length ? 'Última: ' + fmtDate(it[it.length - 1].ts) : 'Vacía';
+            return `<div class="kp-card"><div><h4>Caja ${n}</h4><small>${it.length} ${it.length === 1 ? 'pieza' : 'piezas'} · ${esc(last)}</small></div>
+                <div><button class="kp-btn kp-open" data-act="open" data-n="${n}"><i class="fas fa-folder-open"></i> Abrir</button></div></div>`;
+        }).join('');
+    }
+    function renderDetail() {
+        const it = itemsOf(currentBox);
+        $('kp-detail-title').textContent = 'Caja ' + currentBox;
+        $('kp-detail-total').textContent = it.length;
+        $('kp-detail-empty').style.display = it.length ? 'none' : '';
+        $('kp-print-list-btn').disabled = !it.length;
+        $('kp-table-body').innerHTML = it.map((i, n) => {
+            if (i.id === editId) {
+                return `<tr><td>${n + 1}</td>
+                    <td><input class="kp-e-rma" value="${esc(i.rma)}" autocomplete="off"></td>
+                    <td><input class="kp-e-pn" value="${esc(i.pn)}" autocomplete="off"></td>
+                    <td><input class="kp-e-user" value="${esc(i.user)}" autocomplete="off"></td>
+                    <td>${esc(fmtDate(i.ts))}</td>
+                    <td style="text-align:center; white-space:nowrap;">
+                        <button class="kp-btn kp-ok" data-act="save" data-id="${esc(i.id)}" title="Guardar"><i class="fas fa-check"></i></button>
+                        <button class="kp-btn kp-cancel" data-act="cancel" title="Cancelar"><i class="fas fa-times"></i></button></td></tr>`;
+            }
+            return `<tr><td>${n + 1}</td><td>${esc(i.rma)}</td><td>${esc(i.pn)}</td><td>${esc(i.user)}</td><td>${esc(fmtDate(i.ts))}</td>
+                <td style="text-align:center; white-space:nowrap;">
+                    <button class="kp-btn kp-edit" data-act="edit" data-id="${esc(i.id)}" title="Modificar"><i class="fas fa-pen"></i></button>
+                    <button class="kp-btn kp-del" data-act="del" data-id="${esc(i.id)}" title="Eliminar"><i class="fas fa-trash"></i></button></td></tr>`;
+        }).join('');
+        if (editId) { const f = document.querySelector('#kp-table-body .kp-e-rma'); if (f && document.activeElement === document.body) f.focus(); }
+    }
+
+    /* ── Impresión (iframe oculto, como el resto de la aplicación) ── */
+    function printFrame(html) {
+        const f = document.createElement('iframe');
+        f.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;';
+        document.body.appendChild(f);
+        const d = f.contentWindow.document;
+        d.open(); d.write(html); d.close();
+        setTimeout(() => { f.contentWindow.focus(); f.contentWindow.print(); setTimeout(() => f.remove(), 1500); }, 250);
+    }
+    function printLabel(p) {
+        printFrame(`<!DOCTYPE html><html><head><meta charset="UTF-8"><title>Etiqueta RMA ASUS</title>
+            <style>body{margin:0;} #t{color:#000;background:#fff;font-family:Arial,Helvetica,sans-serif;font-size:13pt;line-height:1.5;padding:5mm;}</style></head>
+            <body><div id="t"><div>RMA ASUS: ${esc(p.rma)}</div><div>P/N: ${esc(p.pn)}</div><div>Usuario: ${esc(p.user)}</div></div></body></html>`);
+    }
+    function printList() {
+        const it = itemsOf(currentBox);
+        if (!it.length) return alert('Esta caja no tiene líneas para imprimir.');
+        const rows = it.map((i, n) => `<tr><td class="n">${n + 1}</td><td>${esc(i.rma)}</td><td>${esc(i.pn)}</td><td>${esc(i.user)}</td><td>${esc(fmtDate(i.ts))}</td></tr>`).join('');
+        printFrame(`<!DOCTYPE html><html><head><meta charset="UTF-8"><title>Caja ${currentBox}</title>
+            <style>
+                body { font-family: 'Segoe UI', Tahoma, sans-serif; margin: 20px; color: #000; }
+                h2 { text-align: center; margin-bottom: 4px; }
+                p.sub { text-align: center; margin: 0 0 14px; color: #444; }
+                table { width: 100%; border-collapse: collapse; }
+                th { background: #555; color: #fff; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+                th, td { border: 1px solid #aaa; padding: 7px; text-align: left; }
+                td.n { text-align: center; font-weight: bold; }
+                p.tot { margin-top: 14px; font-size: 1.1rem; font-weight: bold; text-align: right; }
+            </style></head><body>
+            <h2>KP Process · Caja ${currentBox}</h2><p class="sub">${esc(new Date().toLocaleString('es-ES'))}</p>
+            <table><thead><tr><th>#</th><th>RMA ASUS</th><th>P/N</th><th>Usuario</th><th>Fecha</th></tr></thead><tbody>${rows}</tbody></table>
+            <p class="tot">Total: ${it.length} ${it.length === 1 ? 'pieza' : 'piezas'}</p></body></html>`);
+    }
+
+    /* ── Imprimir etiqueta: primero se elige la caja, se guarda cifrado y después se imprime ── */
+    function startPrint() {
+        const rma = $('kp-rma').value.trim(), pn = $('kp-pn').value.trim(), user = sessionUser();
+        if (!rma || !pn) return setMsg('Faltan datos: completa RMA ASUS y P/N.');
+        if (!user) return setMsg('No se ha podido obtener el usuario de la sesión. Vuelve a iniciar sesión.');
+        if (!cryptoOk()) return setMsg('El cifrado está bloqueado: no se puede guardar en caja.');
+        setMsg('');
+        pending = { rma, pn, user };
+        $('kp-pick-info').innerHTML = `RMA ASUS: ${esc(rma)}<br>P/N: ${esc(pn)}<br>Usuario: ${esc(user)}`;
+        $('kp-pick-grid').innerHTML = BOXES.map(n => `<button type="button" class="kp-btn" data-n="${n}">Caja ${n}<small>${itemsOf(n).length} pzs</small></button>`).join('');
+        pickOvl.classList.add('show');
+    }
+    function closePick() { pickOvl.classList.remove('show'); pending = null; }
+    async function chooseBox(n) {
+        if (!pending || busy) return;
+        const p = pending; busy = true;
+        $('kp-pick-grid').querySelectorAll('button').forEach(b => b.disabled = true);
+        const item = { id: newId(), rma: p.rma, pn: p.pn, user: p.user, ts: Date.now() };
+        const ok = await enqueue(() => mutate(map => {
+            const id = boxId(n);
+            const c = map.get(id) || { id, n, created: Date.now(), items: [] };
+            c.items = (c.items || []).concat(item);
+            c.updated = Date.now();
+            map.set(id, c);
+        }));
+        busy = false;
+        closePick();
+        if (!ok) return setMsg('No se ha guardado ni impreso nada. Inténtalo de nuevo.');
+        printLabel(p);
+        $('kp-rma').value = ''; $('kp-pn').value = '';
+        setMsg(`✔ Guardado en Caja ${n} e impresa la etiqueta (${p.rma}).`, true);
+        $('kp-rma').focus();
+    }
+
+    /* ── Abrir caja, modificar y eliminar líneas ── */
+    function openBox(n) { currentBox = n; editId = null; render(); }
+    async function saveEdit(id) {
+        const tr = document.querySelector('#kp-table-body .kp-e-rma')?.closest('tr'); if (!tr) return;
+        const rma = tr.querySelector('.kp-e-rma').value.trim(), pn = tr.querySelector('.kp-e-pn').value.trim(), user = tr.querySelector('.kp-e-user').value.trim();
+        if (!rma || !pn || !user) return alert('RMA ASUS, P/N y Usuario no pueden quedar vacíos.');
+        const n = currentBox; let found = true;
+        const ok = await enqueue(() => mutate(map => {
+            const c = map.get(boxId(n)); const it = c && (c.items || []).find(x => x.id === id);
+            if (!it) { found = false; return; }
+            it.rma = rma; it.pn = pn; it.user = user; it.edited = Date.now(); c.updated = Date.now();
+        }));
+        if (ok) { editId = null; render(); if (!found) alert('Esa línea ya no existe (la han eliminado desde otro equipo).'); }
+    }
+    async function delItem(id) {
+        const it = itemsOf(currentBox).find(x => x.id === id); if (!it) return;
+        if (!confirm(`¿Eliminar de la Caja ${currentBox} la línea?\n\nRMA ASUS: ${it.rma}\nP/N: ${it.pn}`)) return;
+        const n = currentBox;
+        await enqueue(() => mutate(map => {
+            const c = map.get(boxId(n)); if (c) c.items = (c.items || []).filter(x => x.id !== id);
+            if (c) c.updated = Date.now();
+        }));
+    }
+
+    /* ── Apertura / cierre ── */
+    function open() { subscribe(); currentBox = null; editId = null; setMsg(''); ovl.classList.add('show'); render(); $('kp-rma').focus(); }
+    function close() { closePick(); ovl.classList.remove('show'); currentBox = null; editId = null; }
+
+    $('inv-kp-btn').addEventListener('click', open);
+    $('kp-close-btn').addEventListener('click', close);
+    ovl.addEventListener('click', (e) => { if (e.target === ovl) close(); });
+    pickOvl.addEventListener('click', (e) => { if (e.target === pickOvl) closePick(); });
+    $('kp-pick-close-btn').addEventListener('click', closePick);
+    $('kp-pick-cancel-btn').addEventListener('click', closePick);
+    $('kp-pick-grid').addEventListener('click', (e) => { const b = e.target.closest('button[data-n]'); if (b) chooseBox(parseInt(b.dataset.n, 10)); });
+    /* En fase de captura: Escape cierra solo la ventana de arriba (selector → KP → no el Maestro de Inventario) */
+    window.addEventListener('keydown', (e) => {
+        if (e.key !== 'Escape') return;
+        if (isPickOpen()) { e.stopPropagation(); closePick(); }
+        else if (isOpen()) { e.stopPropagation(); if (editId) { editId = null; render(); } else close(); }
+    }, true);
+
+    $('kp-go-btn').addEventListener('click', startPrint);
+    /* Enter: RMA → P/N → Imprimir (el usuario no se escribe, viene de la sesión) */
+    $('kp-rma').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); $('kp-pn').focus(); } });
+    $('kp-pn').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); startPrint(); } });
+    $('kp-boxes').addEventListener('click', (e) => { const b = e.target.closest('button[data-act="open"]'); if (b) openBox(parseInt(b.dataset.n, 10)); });
+    $('kp-back-btn').addEventListener('click', () => { currentBox = null; editId = null; render(); });
+    $('kp-print-list-btn').addEventListener('click', printList);
+    $('kp-table-body').addEventListener('click', (e) => {
+        const b = e.target.closest('button[data-act]'); if (!b) return;
+        if (b.dataset.act === 'edit') { editId = b.dataset.id; renderDetail(); }
+        else if (b.dataset.act === 'cancel') { editId = null; renderDetail(); }
+        else if (b.dataset.act === 'save') saveEdit(b.dataset.id);
+        else if (b.dataset.act === 'del') delItem(b.dataset.id);
+    });
+    $('kp-table-body').addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && e.target.closest('input')) { e.preventDefault(); const b = document.querySelector('#kp-table-body button[data-act="save"]'); if (b) saveEdit(b.dataset.id); }
     });
 </script>
 <!-- ══════════════════════════════════════════
